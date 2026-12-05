@@ -165,13 +165,21 @@
                                 <label for="curve_stepdown">Step down/pass (mm):</label>
                                 <input type="number" id="curve_stepdown" step="any" min="0" max="200" data-bind="numeric, value: curve_stepdown">
                             </div>
+                            <div class="re-field">
+                                <label for="curve_retract_extra">Extra retraction (mm):</label>
+                                <input type="number" id="curve_retract_extra" step="any" min="0" max="50" data-bind="numeric, value: curve_retract_extra">
+                            </div>
                             <div class="re-checkbox">
                                 <input id="curve_retract" type="checkbox" data-bind="checked: curve_retract">
                                 <label for="curve_retract">Retract on reset</label>
                             </div>
-                            <div class="re-field">
-                                <label for="curve_retract_extra">Extra retraction (mm):</label>
-                                <input type="number" id="curve_retract_extra" step="any" min="0" max="50" data-bind="numeric, value: curve_retract_extra">
+                            <div class="re-checkbox" data-bind="visible: e_ratio() != 1.0">
+                                <input id="curve_elliptical" type="checkbox" data-bind="checked: curve_elliptical">
+                                <label title="Transition between circular and elliptical motions over the designated path" for="curve_elliptical">Elliptical Transition</label>
+                            </div>
+                            <div class="re-checkbox" data-bind="visible: curve_elliptical()">
+                                <input id="r_ellipse" type="checkbox" data-bind="checked: r_ellipse">
+                                <label title="By default elliptical transitions start circular and transition towards the ellipse. This reverses that behavior." for="r_ellipse">Reverse transition</label>
                             </div>
                         </div>
 

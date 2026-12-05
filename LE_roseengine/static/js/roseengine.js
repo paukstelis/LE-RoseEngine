@@ -67,6 +67,8 @@ $(function() {
         self.helical1 = ko.observable(0.0);
         self.helical2 = ko.observable(0.0);
         self.full_helical_calc = ko.observable(false);
+        self.curve_elliptical = ko.observable(false);
+        self.r_ellipse = ko.observable(false);
 
         self.curve_retract = ko.observable(0.0);
         self.curve_retract_extra = ko.observable(0.0);
@@ -909,7 +911,7 @@ $(function() {
                 pump_profile: self.pump_profile,
                 gcode_geo: self.gcode_geo(),
                 wm: self.wm,
-                //curve_dir: self.curve_dir(),
+                //These all belong to curvilinear
                 curve_start: self.curve_start(),
                 curve_stop: self.curve_stop(),
                 recip: self.recip(),
@@ -919,7 +921,9 @@ $(function() {
                 curve_retract: self.curve_retract(),
                 curve_retract_extra: self.curve_retract_extra(),
                 curve_stepdown: self.curve_stepdown(),   
-                mm_rev: self.mm_rev(),                   
+                mm_rev: self.mm_rev(),
+                c_ellipse: self.curve_elliptical(),
+                r_ellipse: self.r_ellipse(),                   
             };
 
             OctoPrint.simpleApiCommand("roseengine", "start_job", data)
