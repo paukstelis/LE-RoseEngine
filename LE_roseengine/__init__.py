@@ -51,11 +51,12 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
         self.chunk = 10
         self.buffer = 0
         self.buffer_received = True
-        #self.modifiers = {"amp": 1, "phase": 0, "forward": True}
+        self.line_count = 500
         np.set_printoptions(suppress=True,precision=3)
         self.b_adjust = False
         self.moveB = False
         self.bref = 0.0
+        self.trinamic = False
 
         self.jobThread = None
         self.buffer = None
@@ -95,15 +96,18 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
         self.a_spline = None
         self.pump_profile = None
         #Curvilinear parameters
-        self.curve = {"active" : False, "diffs" : [], "min": 0.0, "max": 0.0, "length": 0.0, "spiral": 0.0, "x": [],"z": []}
+        self.curve = {"active" : False, "diffs" : [], "min": 0.0, "max": 0.0, "length": 0.0, "spiral": 0.0, "x": [],"z": [], "ellipse" : False}
         self.curve_mm_rev = 0.0
         self.curve_recip = True
         self.curve_stepdown = 0.0
         #self.curve_dir = "l2r"
         self.curve_start = 0.0
         self.curve_stop = 0.0
+        self.curve_end = False   #end reciprocation after that pass
         self.curve_spiral_start = 0.0
         self.curve_sprial_end = 0.0
+        self.c_ellipse = False
+        self.r_ellipse = False
 
         self.write_mode = False
         self.inch = False
@@ -147,6 +151,9 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
         #plotly
         self.go = go
 
+        #backlash
+        self.dir_track = {"X": 0, "Z": 0, "xbl": 0.0, "zbl": 0.0}
+
     def initialize(self):
         self.datafolder = self.get_plugin_data_folder()
         self._event_bus.subscribe("LATHEENGRAVER_SEND_POSITION", self.get_position)
@@ -186,6 +193,13 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
         self.curve_default_dir = float(self._settings.get(["default_dir"]))
         #zero, left to right; one, right to left
         self.show_injects = bool(self._settings.get(["show_injects"]))
+        #trinamic
+        self.trinamic = self._settings.global_get(["plugins","latheengraver","trinamic"])
+        #backlash
+        #self.dir_track["xbl"] = float(self._settings.get(["xbl"]))
+        #self.dir_track["zbl"] = float(self._settings.get(["zbl"]))
+        #spindle control
+        self.spindle_control = bool(self._settings.get(["spindle_control"]))
 
         storage = self._file_manager._storage("local")
         
@@ -241,7 +255,8 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
             curve_retract_extra=0.0,
             default_dir=0,
             show_injects=True,
-            last_run = []
+            last_run = [],
+            spindle_control = False
             )
     
     def get_template_configs(self):
@@ -426,6 +441,10 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
         
         r = (a * b) / np.sqrt((b * np.cos(angle_rad))**2 + (a * np.sin(angle_rad))**2)
         return r
+
+    def do_trinamic(self):
+        self.line_count = 500
+        self._printer.commands(["M911"], force=True)
 
     def _update_injection(self, cmd: str, axis_val: tuple) -> str:
         axis, delta = axis_val
@@ -619,6 +638,31 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
                 angles.append(rel_angle)
                 last_angle = angle
         return angles, radii
+
+    def _apply_backlash(self, axis, delta):
+        """Relative-move backlash comp. Adds backlash amount when direction reverses."""
+        if delta == 0:
+            return delta
+        sign = 1 if delta > 0 else -1
+        last_dir = self.dir_track.get(axis, 0)
+        bl_amt = self.dir_track.get("xbl" if axis == "X" else "zbl", 0.0)
+        if last_dir != 0 and last_dir != sign and bl_amt:
+            delta += sign * bl_amt
+        self.dir_track[axis] = sign
+        return delta
+
+    def _backlash_adjust_absolute(self, axis, target, current):
+        """Absolute-move backlash comp (for reset_gcode). Adjusts target when direction reverses."""
+        delta = target - current
+        if delta == 0:
+            return target
+        sign = 1 if delta > 0 else -1
+        last_dir = self.dir_track.get(axis, 0)
+        bl_amt = self.dir_track.get("xbl" if axis == "X" else "zbl", 0.0)
+        if last_dir != 0 and last_dir != sign and bl_amt:
+            target += sign * bl_amt
+        self.dir_track[axis] = sign
+        return target
 
     def load_rosette(self, filepath, type):
         folder = self._settings.getBaseFolder("uploads")
@@ -897,6 +941,12 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
                     self.feedcontrol["current"] = round(time.time() * 1000)
                     self.feedcontrol["next"] = self.feedcontrol["current"] + next_interval
                     cmdlist = []
+                    if self.trinamic:
+                        self.line_count = self.line_count - self.chunk
+                        #self._logger.info(f"Line count={self.line_count}")
+                        if self.line_count <= 0:
+                            cmdlist.append("M911")
+                            self.line_count = 500
                     if not self.running:
                         break
                 if self.laser and self.laser_stop:
@@ -908,7 +958,6 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
                     self.running = False
                     self.rosette_gcode(cmd_buffer)
                 
-    
         except Exception as e:
             self._logger.error(f"Exception in job thread: {e}", exc_info=True)
         self._logger.info("Geometric Thread ended")
@@ -917,7 +966,8 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
 
 
     def _start_geo(self):
-        
+        self.trinamic = self._settings.global_get(["plugins","latheengraver","trinamic"])
+        self.line_count = 500
         self.rock_work = []
         self.pump_work = []
         self._logger.debug("Starting geometric job")
@@ -1014,6 +1064,7 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
         self._logger.info("Starting job thread")
         self._plugin_manager.send_plugin_message("latheengraver", dict(type='clear_all'))
         self.cum_inject = {"X": 0.0, "Z" : 0.0}
+        #self.dir_track = {"X" : -1, "Z" : -1, "xbl": 0.0, "zbl": 0.05}
         #phase offsets applied here to the working array
         phasecmds = []
         pump_rad_start = 0
@@ -1049,7 +1100,10 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
                 if self.laser_delay:
                     cmdlist.append(f"G4 P{self.laser_delay/1000}")
                 self.laser = True
-            #cmdlist.append("M3 S1000")
+            else:
+                if self.spindle_control:
+                    cmdlist.append("M3")
+                    cmdlist.append("G4 P3")
             if len(phasecmds) > 0:
                 cmdlist.extend(phasecmds)
                 self._logger.debug(f"Phase commands added, cmdlist is: {cmdlist}")
@@ -1069,9 +1123,6 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
                 time_unit = self.a_inc/degrees_sec * 1000 #ms
                 tms = round(time.time() * 1000)
                 if loop_start:
-                    #test for rock only
-                    #areset = count*360 + self.start_coords["a"]
-                    #cmdlist.append(f"G94 G90 G0 Z{self.start_coords['z']} A{areset}")
                     self._logger.debug(f"loop time ms: {tms - loop_start}")
                     self._logger.debug(f"Z-positiong at loop: {track['z']}")
                     if self.curve["active"]:
@@ -1080,7 +1131,6 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
                 loop_start = tms
                 self.feedcontrol["current"] = tms
                 
-                #first chunk will be full size
                 next_interval = int(degrees_chunk / degrees_sec * 1000)  # in milliseconds
                 self.feedcontrol["next"] = self.feedcontrol["current"] + next_interval
                 current_angle = 0
@@ -1114,19 +1164,24 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
                                 if debug_break:
                                     self.running = False
                                 if self.curve_recip:
-                                    self.curve["dir"] = dirn*-1
-                                    self.curve["idx"] = 0
-                                    self.curve["diffs"] = np.flip(diffs * -1)
-                                    #if self.curve["spiral"]:
-                                    #    self.curve["spiral"] = self.curve["spiral"] * -1
-                                    #    self.curve["blah"]*-1
-                                    #these are just for record keeping
-                                    self.curve["x"] = np.flip(self.curve["x"])
-                                    self.curve["z"] = np.flip(self.curve["z"])
-                                    if self.curve_stepdown and not self.inject:
-                                        self.inject = ("Z", -float(self.curve_stepdown))
-                                        self._logger.debug("Pass done, injecting step down")
-                                    continue
+                                    if self.curve_end:
+                                        self.curve["active"] = False
+                                        self.curve_end = False
+                                    else:
+                                        self.curve["dir"] = dirn*-1
+                                        self.curve["idx"] = 0
+                                        self.curve["diffs"] = np.flip(diffs * -1)
+                                        #if self.curve["spiral"]:
+                                        #    self.curve["spiral"] = self.curve["spiral"] * -1
+                                        #    self.curve["blah"]*-1
+                                        #these are just for record keeping
+                                        self.curve["x"] = np.flip(self.curve["x"])
+                                        self.curve["z"] = np.flip(self.curve["z"])
+                                        
+                                        if self.curve_stepdown and not self.inject and self.curve["active"]:
+                                            self.inject = ("Z", -float(self.curve_stepdown))
+                                            self._logger.debug("Pass done, injecting step down")
+                                        continue
                                 else:
                                     self.curve["active"] = False
                                     break
@@ -1144,14 +1199,10 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
                         x = xchunk[c]
                         m = modchunk[c]
 
-
                         if self.b_adjust:
                             bangle = math.radians(self.current_b - self.bref) *-1
                             x = x*math.cos(bangle) + z*math.sin(bangle)
                             z = -x*math.sin(bangle) + z*math.cos(bangle)
-
-                        if self.ellipse:
-                            z = z + m
 
                         if len(curvechunk):
                             try:
@@ -1160,8 +1211,33 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
                                 if self.curve["spiral"]:
                                     adecimals = 10
                                     a = a + self.curve["spiral"] + spiral_inc
-                            except:
-                                self._logger.info(f"Curve step out of range must be reversing, direction is now {self.curve['dir']}")
+
+                                if self.curve["ellipse"]:
+                                    # default: circular -> elliptical as idx increases, relative to the direction we started in.
+                                    # r_ellipse reverses that mapping.
+                                    # If we're currently reciprocating opposite to start_dir, the mapping flips again.
+                                    reversed_pass = self.curve["dir"] != self.curve["start_dir"]
+                                    use_reverse = self.r_ellipse != reversed_pass
+
+                                    if use_reverse:
+                                        mfactor = (len(self.curve["diffs"]) - self.curve["idx"]) / len(self.curve["diffs"])
+                                    else:
+                                        mfactor = self.curve["idx"] / len(self.curve["diffs"])
+                                    m = m * mfactor
+                                    #self._logger.info(f"Mfactor is {mfactor}")
+
+                            except Exception as e:
+                                self._logger.error(
+                                    f"Curve step error: {type(e).__name__}: {e} | "
+                                    f"c={c}, len(curvechunk)={len(curvechunk)}, "
+                                    f"idx={self.curve.get('idx')}, dir={self.curve.get('dir')}, "
+                                    f"spiral={self.curve.get('spiral')}, spiral_inc={self.curve.get('spiral_inc')}",
+                                    exc_info=True
+                                )
+                        if self.ellipse: #default scenario
+                            z = z + m
+
+                        #THIS IS NO LONGER USED
                         if self.use_scan:
                             #just assume we are doing pumping
                             zdiff = profiles.ovality_mod(self,track["x"],track["a"])
@@ -1176,6 +1252,11 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
                             #calculate the chunk distance
                             arc = track["z"] * math.radians(self.a_inc)
                             chunk_distance = chunk_distance + math.sqrt(arc**2 + x**2 + z**2)
+                        
+                        #should make this conditional with a setting
+                        x = self._apply_backlash("X", x)
+                        z = self._apply_backlash("Z", z)
+
                         track["z"] = track["z"] + z
                         track["x"] = track["x"] + x
                         track["a"] = track["a"] + a
@@ -1238,6 +1319,14 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
                     self.feedcontrol["next"] = self.feedcontrol["current"] + next_interval
                     cmdlist = []
                     self.last_position = i
+
+                    if self.trinamic:
+                        self.line_count = self.line_count - self.chunk
+                        #self._logger.info(f"Line count={self.line_count}")
+                        if self.line_count <= 0:
+                            cmdlist.append("M911")
+                            self.line_count = 500
+
                     if not self.running:
                         self._logger.debug(f"tracked position, X: {track['x']}, Z: {track['z']}, A: {track['a']}")
                         break
@@ -1248,6 +1337,8 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
                 if self.write_mode:
                     self.running = False
                     self.rosette_gcode(cmd_buffer)
+                
+
                 count += 1
         except Exception as e:
             self._logger.error(f"Exception in job thread: {e}", exc_info=True)
@@ -1256,6 +1347,9 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
             self._printer.commands(["S0"])
 
     def _start_job(self):
+        self.trinamic = self._settings.global_get(["plugins","latheengraver","trinamic"])
+        self.line_count = 500
+        self._logger.info(f"Trinamic is: {self.trinamic}")
         if self.running:
             return
         self.rock_work = []
@@ -1269,6 +1363,7 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
         #additional array, might want to rethink how this works
         modifier = []
         mod_array = np.array(modifier)
+        self.curve_end = False
         
         if self.pump_main["type"]:
             self.pump_work = self.create_working_path(self.pump_main, self.p_amp)
@@ -1317,13 +1412,20 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
             self.curve["max"] = np.max(self.curve["z"])
 
             self._logger.debug(self.curve)
+            #only if we have elliptical settings CHANGE ME LATER
+            if self.ellipse and self.c_ellipse:
+                self.curve["ellipse"] = True
+            else:
+                self.curve["ellipse"] = False
 
             #reverse direction if stop is less than start
             if self.curve_start > self.curve_stop:
                 self.curve["dir"] = -1
+                self.curve["start_dir"] = -1
                 self.curve["diffs"] = np.flip(self.curve["diffs"]*-1) 
             else:
                 self.curve["dir"] = 1
+                self.curve["start_dir"] = 1
 
             if self.full_calc:
                 thesteps = int(self.curve["length"]/mm_per_step)
@@ -1391,18 +1493,6 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
         if a != 0.0:
             a = a % 360
         self._logger.info(f"Modulated A is {a}")
-        #current position
-        cx,cz,ca = self.current_x, self.current_z, self.current_a
-        #difference
-        dx,dz = x+cx, z+cz
-        #handle curvilinear
-        retract = ""
-        if self.curve_retract and len(self.curve["diffs"]):
-            #get Z difference from start relative to curvilinear
-            curve_z_retract = self.curve["max"] - dz + self.curve_retract_extra
-            #retract is relative...
-            retract = f"G94 G91 G0 Z{curve_z_retract}"
-
         #current position
         cx,cz,ca = self.current_x, self.current_z, self.current_a
         #difference
@@ -1726,6 +1816,7 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
             save_geo=[],
             curve=[],
             rename_geo=["index","name"],
+            update_reset_priority=["reset_priority"],
         )
     
     def on_api_command(self, command, data):
@@ -1984,9 +2075,11 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
             self.curve_retract_extra = float(data["curve_retract_extra"])
             self.curve_stepdown = float(data["curve_stepdown"])
             self.full_calc = bool(data["full_calc"])
+            self.c_ellipse = bool(data["c_ellipse"])
+            self.r_ellipse = bool(data["r_ellipse"])
 
             self._logger.info("ready to start job")
-            if float(data["e_ratio"]) > 1.0 and not self.rock_main["type"] == "geometric":
+            if float(data["e_ratio"]) != 1.0 and not self.rock_main["type"] == "geometric":
                 rad = float(data["e_rad"])
                 ratio = float(data["e_ratio"])
                 self.ellipse = {"a" : rad, "ratio" : ratio }
@@ -2088,11 +2181,22 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
         if command == "update_rpm":
             #coop update_rpm for other things
             self.moveB = bool(data["moveb"])
+            #self.curve_end = bool(data["curve_end"])
             #curvilinear clutch
             if self.curve["active"] and bool(data["clutch"]) == False:
                 self.curve["active"] = False
             if not self.curve["active"] and len(self.curve["diffs"]) and bool(data["clutch"]) == True:
                 self.curve["active"] = True
+            if bool(data["curve_end"]) == True:
+                self.curve_end = True
+                msg=dict(title="Ending reciprocation",
+                      text="Reciprocation will end after this pass. The machine will continue running.",
+                      type="info",
+                      hide=False)
+                self.send_le_error(msg)
+            else:
+                self.curve_end = False
+
             with self.rpm_lock:
                 self.updated_rpm = float(data["rpm"])
             return
@@ -2119,7 +2223,19 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
                 self.recorded = []
                 self._logger.debug("Removed existing gcode")
                 return
-            
+
+        if command == "update_reset_priority":
+            valid = ("X", "Z", "CURVE")
+            value = data.get("reset_priority")
+            if value in valid:
+                self.reset_priority = value
+                self._settings.set(["reset_priority"], value)
+                self._settings.save()
+                self._logger.info(f"Reset priority updated to {value}")
+            else:
+                self._logger.warning(f"Invalid reset_priority value: {value}")
+            return
+                     
     def send_le_error(self, data):
         hide = data.get("hide", True)
         delay = data.get("delay", 10000)

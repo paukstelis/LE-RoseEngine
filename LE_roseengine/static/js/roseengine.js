@@ -58,6 +58,7 @@ $(function() {
         self.curve_stepdown = ko.observable(0.0);
         self.curvilinear = ko.observable(false);
         self.clutch = ko.observable(true);
+        self.curve_end = ko.observable(false); //terminate recip at the end
         //self.curve_dir = ko.observable(1);
         self.curve_start = ko.observable(0);
         self.curve_stop = ko.observable(0);
@@ -66,6 +67,8 @@ $(function() {
         self.helical1 = ko.observable(0.0);
         self.helical2 = ko.observable(0.0);
         self.full_helical_calc = ko.observable(false);
+        self.curve_elliptical = ko.observable(false);
+        self.r_ellipse = ko.observable(false);
 
         self.curve_retract = ko.observable(0.0);
         self.curve_retract_extra = ko.observable(0.0);
@@ -84,6 +87,8 @@ $(function() {
         self.laser_base = ko.observable(200);
         self.laser_feed = ko.observable(200);
         self.laser_mode = ko.observable(0);
+
+        self.reset_priority = ko.observable("X");
 
         //experimental
         self.exp = ko.observable(false);
@@ -294,6 +299,7 @@ $(function() {
             self.curve_retract_extra(self.settings.curve_retract_extra());
             self.curve_default_dir(self.settings.default_dir());
             self.exp(self.settings.exp());
+            self.reset_priority(self.settings.reset_priority());
 
             self.r_radius = self.settings.r_radius();
             self.r_stage = self.settings.r_stage();
@@ -693,8 +699,12 @@ $(function() {
                 });
         };
 
-        self.toggle_clutch = function() {
-            self.clutch(!self.clutch());
+        self.toggle_clutch = function(data, event) {
+            if (event && event.shiftKey) {
+                self.curve_end(!self.curve_end());
+            } else {
+                self.clutch(!self.clutch());
+            }
             self.update_rpm();
         };
 
@@ -904,7 +914,7 @@ $(function() {
                 pump_profile: self.pump_profile,
                 gcode_geo: self.gcode_geo(),
                 wm: self.wm,
-                //curve_dir: self.curve_dir(),
+                //These all belong to curvilinear
                 curve_start: self.curve_start(),
                 curve_stop: self.curve_stop(),
                 recip: self.recip(),
@@ -914,7 +924,9 @@ $(function() {
                 curve_retract: self.curve_retract(),
                 curve_retract_extra: self.curve_retract_extra(),
                 curve_stepdown: self.curve_stepdown(),   
-                mm_rev: self.mm_rev(),                   
+                mm_rev: self.mm_rev(),
+                c_ellipse: self.curve_elliptical(),
+                r_ellipse: self.r_ellipse(),                   
             };
 
             OctoPrint.simpleApiCommand("roseengine", "start_job", data)
@@ -922,6 +934,7 @@ $(function() {
                     console.log("Start sent");
                     self.running(true);
                     self.need_reset(true);
+                    self.curve_end(false);
                 })
                 .fail(function() {
                     console.error("Start failed");
@@ -952,12 +965,26 @@ $(function() {
                 });
         };
 
+        self.update_reset_priority = function() {
+            OctoPrint.simpleApiCommand("roseengine", "update_reset_priority", {
+                reset_priority: self.reset_priority()
+            }).done(function() {
+                console.log("Reset priority updated to " + self.reset_priority());
+            }).fail(function() {
+                console.error("Failed to update reset priority");
+            });
+        };
+
+
         self.update_rpm = function() {
             var data = {
                 rpm: self.rpm(),
                 moveb: self.moveb(),
                 clutch: self.clutch(),
+                curve_end: self.curve_end(),
             };
+            //reset this
+            //self.curve_stop(false);
 
             OctoPrint.simpleApiCommand("roseengine", "update_rpm", data)
                 .done(function(response) {

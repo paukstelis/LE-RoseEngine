@@ -165,13 +165,21 @@
                                 <label for="curve_stepdown">Step down/pass (mm):</label>
                                 <input type="number" id="curve_stepdown" step="any" min="0" max="200" data-bind="numeric, value: curve_stepdown">
                             </div>
+                            <div class="re-field">
+                                <label for="curve_retract_extra">Extra retraction (mm):</label>
+                                <input type="number" id="curve_retract_extra" step="any" min="0" max="50" data-bind="numeric, value: curve_retract_extra">
+                            </div>
                             <div class="re-checkbox">
                                 <input id="curve_retract" type="checkbox" data-bind="checked: curve_retract">
                                 <label for="curve_retract">Retract on reset</label>
                             </div>
-                            <div class="re-field">
-                                <label for="curve_retract_extra">Extra retraction (mm):</label>
-                                <input type="number" id="curve_retract_extra" step="any" min="0" max="50" data-bind="numeric, value: curve_retract_extra">
+                            <div class="re-checkbox" data-bind="visible: e_ratio() != 1.0">
+                                <input id="curve_elliptical" type="checkbox" data-bind="checked: curve_elliptical">
+                                <label title="Transition between circular and elliptical motions over the designated path" for="curve_elliptical">Elliptical Transition</label>
+                            </div>
+                            <div class="re-checkbox" data-bind="visible: curve_elliptical()">
+                                <input id="r_ellipse" type="checkbox" data-bind="checked: r_ellipse">
+                                <label title="By default elliptical transitions start circular and transition towards the ellipse. This reverses that behavior." for="r_ellipse">Reverse transition</label>
                             </div>
                         </div>
 
@@ -284,16 +292,31 @@
                 <button id="gotostart_button"  class="btn btn-primary" data-bind="enable: is_operational() && available(), click: gotostart, css: { 'needs-reset': need_reset }">Reset</button>
                 <button id="clutch_button"     class="btn btn-primary" data-bind="visible: curvilinear(), enable: is_operational() && available(), click: toggle_clutch">Clutch</button>
             </div>
+            <br>
+            <div>
+                <div class="re-field">
+                    <label title="Priority order for axes when resetting to start position" for="reset_priority">Reset priority:</label>
+                    <select id="reset_priority" data-bind="value: reset_priority, event: { change: update_reset_priority }">
+                        <option value="X">X</option>
+                        <option value="Z">Z</option>
+                        <option value="CURVE">CURVE</option>
+                    </select>
+                </div>
+            </div>
+
+
 
             <!-- Recording controls -->
             <div id="reccontrols" style="margin-top: 10px;">
-                <label>Recording Controls</label>
+            <details>
+                <summary>Recording Controls</summary>
                 <div style="display: flex; gap: 6px; margin-top: 4px;">
                     <button id="recpause"  title="Start/Pause Recording"              class="btn box" style="border: 1px solid; width: 40px; height: 40px;" data-bind="enable: is_operational() && available(), click: function() {record('start')}"><i class="fa fa-play"></i></button>
                     <button id="stoprec"   title="Terminate recording and write file"  class="btn box" style="border: 1px solid; width: 40px; height: 40px;" data-bind="enable: is_operational() && available(), click: function() {record('stop')}"><i class="fa fa-save"></i></button>
                     <button id="deleterec" title="Trash current recording"             class="btn box" style="border: 1px solid; width: 40px; height: 40px;" data-bind="enable: is_operational() && available(), click: function() {record('trash')}"><i class="fa fa-trash"></i></button>
                     <button id="writemode" title="Write rosette data to a gcode file"  class="btn box" style="border: 1px solid; width: 40px; height: 40px;" data-bind="enable: available(), click: function() {write_mode()}"><i class="fa fa-file"></i></button>
                 </div>
+            </details>
             </div>
 
         </div>
