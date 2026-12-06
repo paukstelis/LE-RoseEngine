@@ -198,6 +198,8 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
         #backlash
         #self.dir_track["xbl"] = float(self._settings.get(["xbl"]))
         #self.dir_track["zbl"] = float(self._settings.get(["zbl"]))
+        #spindle control
+        self.spindle_control = bool(self._settings.get(["spindle_control"]))
 
         storage = self._file_manager._storage("local")
         
@@ -253,7 +255,8 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
             curve_retract_extra=0.0,
             default_dir=0,
             show_injects=True,
-            last_run = []
+            last_run = [],
+            spindle_control = False
             )
     
     def get_template_configs(self):
@@ -1098,8 +1101,9 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
                     cmdlist.append(f"G4 P{self.laser_delay/1000}")
                 self.laser = True
             else:
-                cmdlist.append("M3")
-                cmdlist.append("G4 P3")
+                if self.spindle_control:
+                    cmdlist.append("M3")
+                    cmdlist.append("G4 P3")
             if len(phasecmds) > 0:
                 cmdlist.extend(phasecmds)
                 self._logger.debug(f"Phase commands added, cmdlist is: {cmdlist}")
@@ -1812,6 +1816,7 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
             save_geo=[],
             curve=[],
             rename_geo=["index","name"],
+            update_reset_priority=["reset_priority"],
         )
     
     def on_api_command(self, command, data):
@@ -2218,7 +2223,19 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
                 self.recorded = []
                 self._logger.debug("Removed existing gcode")
                 return
-            
+
+        if command == "update_reset_priority":
+            valid = ("X", "Z", "CURVE")
+            value = data.get("reset_priority")
+            if value in valid:
+                self.reset_priority = value
+                self._settings.set(["reset_priority"], value)
+                self._settings.save()
+                self._logger.info(f"Reset priority updated to {value}")
+            else:
+                self._logger.warning(f"Invalid reset_priority value: {value}")
+            return
+                     
     def send_le_error(self, data):
         hide = data.get("hide", True)
         delay = data.get("delay", 10000)

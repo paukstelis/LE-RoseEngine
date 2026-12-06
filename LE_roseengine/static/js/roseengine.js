@@ -88,6 +88,8 @@ $(function() {
         self.laser_feed = ko.observable(200);
         self.laser_mode = ko.observable(0);
 
+        self.reset_priority = ko.observable("X");
+
         //experimental
         self.exp = ko.observable(false);
         self.gcode_geo = ko.observable(false);
@@ -297,6 +299,7 @@ $(function() {
             self.curve_retract_extra(self.settings.curve_retract_extra());
             self.curve_default_dir(self.settings.default_dir());
             self.exp(self.settings.exp());
+            self.reset_priority(self.settings.reset_priority());
 
             self.r_radius = self.settings.r_radius();
             self.r_stage = self.settings.r_stage();
@@ -961,6 +964,17 @@ $(function() {
                     console.error("Reset failed.");
                 });
         };
+
+        self.update_reset_priority = function() {
+            OctoPrint.simpleApiCommand("roseengine", "update_reset_priority", {
+                reset_priority: self.reset_priority()
+            }).done(function() {
+                console.log("Reset priority updated to " + self.reset_priority());
+            }).fail(function() {
+                console.error("Failed to update reset priority");
+            });
+        };
+
 
         self.update_rpm = function() {
             var data = {
