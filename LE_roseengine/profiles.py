@@ -5,6 +5,7 @@ import numpy as np
 import ezdxf
 from svgpathtools import svg2paths, Path, Line, Arc, CubicBezier
 from scipy.interpolate import CubicSpline
+from scipy.interpolate import UnivariateSpline
 from scipy.interpolate import RectBivariateSpline
 from scipy.integrate import quad
 from scipy.optimize import root_scalar
@@ -387,7 +388,13 @@ def convert_svg(_plugin, SVG_FILE):
     x_design = x_design[sort_idx]
     z_design = z_design[sort_idx]
 
-    svgspline = CubicSpline(x_design, z_design)
+    # UnivariateSpline requires strictly increasing x values with no duplicates
+    x_design, unique_idx = np.unique(x_design, return_index=True)
+    z_design = z_design[unique_idx]
+
+    smoothing_factor = len(x_design) * 0.01
+
+    svgspline = UnivariateSpline(x_design, z_design, k=3, s=smoothing_factor)
     sample_positions = np.arange(0.0, xdist+0.025, 0.05, dtype=float)
     #sample_positions = np.clip(sample_positions, 0.0, xdist)
     curve_z = svgspline(sample_positions)
@@ -399,4 +406,3 @@ def convert_svg(_plugin, SVG_FILE):
     _plugin.curve["z"] = curve_z
     _plugin.curve["length"] = xdist
     _plugin._logger.debug(_plugin.curve)
-

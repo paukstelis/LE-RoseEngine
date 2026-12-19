@@ -61,7 +61,7 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
         self.jobThread = None
         self.buffer = None
         self.feedcontrol =  {"current": 0, "next": 0}
-        self.start_coords = {"x": None, "z": None, "a": None}
+        self.start_coords = {"x": None, "z": None, "a": None, "b":None}
         self.cum_inject = {"X": 0.0, "Z": 0.0}
         self.ms_threshold = 100
         self.bf_target = 60
@@ -108,6 +108,12 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
         self.curve_sprial_end = 0.0
         self.c_ellipse = False
         self.r_ellipse = False
+        #curvilinear b-follow
+        self.curve_b_follow = True
+        self.b_tool_radius = 120.0
+        self.bmin = -90.0
+        self.bmax = 90.0
+        self.maxB = 10.0
 
         self.write_mode = False
         self.inch = False
@@ -198,6 +204,7 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
         #backlash
         #self.dir_track["xbl"] = float(self._settings.get(["xbl"]))
         #self.dir_track["zbl"] = float(self._settings.get(["zbl"]))
+        
         #spindle control
         self.spindle_control = bool(self._settings.get(["spindle_control"]))
 
@@ -974,6 +981,7 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
         self.start_coords["x"] = self.current_x
         self.start_coords["z"] = self.current_z
         self.start_coords["a"] = self.current_a
+        self.start_coords["b"] = self.current_b
         self.running = True
 
         radii = np.array(self.rock_main["radii"])
@@ -1107,7 +1115,10 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
             if len(phasecmds) > 0:
                 cmdlist.extend(phasecmds)
                 self._logger.debug(f"Phase commands added, cmdlist is: {cmdlist}")
-            track = {"x": self.start_coords["x"], "z": self.start_coords["z"], "a": self.start_coords["a"]}
+            track = {"x": self.start_coords["x"],
+                      "z": self.start_coords["z"],
+                      "a": self.start_coords["a"],
+                      "b": 0.0}
             
             if not self.forward:
                 self.working_angles = self.working_angles*-1
@@ -1134,6 +1145,19 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
                 next_interval = int(degrees_chunk / degrees_sec * 1000)  # in milliseconds
                 self.feedcontrol["next"] = self.feedcontrol["current"] + next_interval
                 current_angle = 0
+                #calculate mfactor for each revolution. This works much nicer
+                if self.curve["ellipse"] and len(self.curve["diffs"]):
+                    reversed_pass = self.curve["dir"] != self.curve["start_dir"]
+                    use_reverse = self.r_ellipse != reversed_pass
+                    diffs_len = len(self.curve["diffs"])
+                    rev_idx = self.curve["idx"]
+                    if use_reverse:
+                        self.curve["mfactor"] = (diffs_len - rev_idx) / diffs_len
+                    else:
+                        self.curve["mfactor"] = rev_idx / diffs_len
+                else:
+                    self.curve["mfactor"] = 1.0
+
                 #right now self.working is just rock, pump, mod 
                 for i in range(0, len(self.working_angles), self.chunk):
                     with self.rpm_lock:
@@ -1149,6 +1173,7 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
                     xchunk = self.working_x[i:i+self.chunk]
                     modchunk = self.working_mod[i:i+self.chunk]
                     curvechunk = []
+                    curve_idxs = []   # NEW: parallel array tracking actual curve index per curvechunk element
                     debug_break = False
                     if self.curve["active"] and len(self.curve["diffs"]):      
                         diffs = self.curve["diffs"]
@@ -1158,6 +1183,7 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
                             need = len(achunk) - len(curvechunk)
                             take = diffs[idx:idx + need]
                             curvechunk.extend(take)
+                            curve_idxs.extend(range(idx, idx + len(take)))   # NEW
                             self.curve["idx"] = idx + len(take)
                             spiral_inc = self.curve["spiral_inc"]*idx
                             if self.curve["idx"] >= len(diffs):
@@ -1171,10 +1197,8 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
                                         self.curve["dir"] = dirn*-1
                                         self.curve["idx"] = 0
                                         self.curve["diffs"] = np.flip(diffs * -1)
-                                        #if self.curve["spiral"]:
-                                        #    self.curve["spiral"] = self.curve["spiral"] * -1
-                                        #    self.curve["blah"]*-1
-                                        #these are just for record keeping
+                                        if self.curve_b_follow:
+                                            self.curve["b_diffs"] = np.flip(diffs * -1)
                                         self.curve["x"] = np.flip(self.curve["x"])
                                         self.curve["z"] = np.flip(self.curve["z"])
                                         
@@ -1187,12 +1211,15 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
                                     break
 
                         curvechunk = curvechunk[:len(achunk)]
+                        curve_idxs = curve_idxs[:len(achunk)]   # NEW
                     else:
                         curvechunk = []
+                        curve_idxs = []   # NEW
                     chunk_distance = 0
                     #tofix
                     current_angle = track["a"]
                     adecimals = 6
+                    b = 0.0
                     for c in range(0, len(achunk)):
                         a = achunk[c]
                         z = zchunk[c]
@@ -1204,14 +1231,37 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
                             x = x*math.cos(bangle) + z*math.sin(bangle)
                             z = -x*math.sin(bangle) + z*math.cos(bangle)
 
-                        if len(curvechunk):
+                        if len(curvechunk) and c < len(curvechunk):
                             try:
+                                point_idx = curve_idxs[c]   # NEW: correct per-point index
                                 z = z + curvechunk[c]
                                 x = x + (self.curve["xstep"] * self.curve["dir"])
                                 if self.curve["spiral"]:
                                     adecimals = 10
                                     a = a + self.curve["spiral"] + spiral_inc
 
+                                if self.curve_b_follow:
+                                    b_delta = self.curve["b_diffs"][point_idx] if point_idx < len(self.curve["b_diffs"]) else 0.0
+                                    new_b = track["b"] + b_delta
+                                    if (new_b > 0 and new_b > self.bmax) or (new_b < 0 and new_b < self.bmin) or (abs(new_b) >= self.maxB):
+                                        b = 0
+                                    else:
+                                        old_rad = math.radians(track["b"])
+                                        new_rad = math.radians(new_b)
+
+                                        # Even function of B: zero at B=0, increasingly negative
+                                        # as |B| grows, same sign/behavior for +B and -B.
+                                        comp_x = -self.b_tool_radius * (math.sin(new_rad) - math.sin(old_rad))
+                                        comp_z = self.b_tool_radius * (math.cos(new_rad) - math.cos(old_rad))
+                                        #self._logger.debug(f"comp_x: {comp_x}, comp_z: {comp_z}")
+                                        x += comp_x
+                                        z += comp_z
+                                        b = b_delta
+                                        track["b"] = new_b
+                                else:
+                                    b = 0.0
+
+                                '''
                                 if self.curve["ellipse"]:
                                     # default: circular -> elliptical as idx increases, relative to the direction we started in.
                                     # r_ellipse reverses that mapping.
@@ -1220,11 +1270,15 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
                                     use_reverse = self.r_ellipse != reversed_pass
 
                                     if use_reverse:
-                                        mfactor = (len(self.curve["diffs"]) - self.curve["idx"]) / len(self.curve["diffs"])
+                                        mfactor = (len(self.curve["diffs"]) - point_idx) / len(self.curve["diffs"])
                                     else:
-                                        mfactor = self.curve["idx"] / len(self.curve["diffs"])
+                                        mfactor = point_idx / len(self.curve["diffs"])
                                     m = m * mfactor
-                                    #self._logger.info(f"Mfactor is {mfactor}")
+                                    self._logger.info(f"Mfactor is {mfactor:0.2f}, m is {m:0.2f}, modchunk val is {modchunk[c]}")
+                                '''
+                                if self.curve["ellipse"]:
+                                    m = m * self.curve["mfactor"]
+                                    #self._logger.info(f"Mfactor is {self.curve['mfactor']:0.2f}, m is {m:0.2f}, modchunk val is {modchunk[c]}")
 
                             except Exception as e:
                                 self._logger.error(
@@ -1234,6 +1288,7 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
                                     f"spiral={self.curve.get('spiral')}, spiral_inc={self.curve.get('spiral_inc')}",
                                     exc_info=True
                                 )
+                        #need a guard on this or clutching will make the ellipse start
                         if self.ellipse: #default scenario
                             z = z + m
 
@@ -1260,7 +1315,8 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
                         track["z"] = track["z"] + z
                         track["x"] = track["x"] + x
                         track["a"] = track["a"] + a
-                        cmdlist.append(f"G93 G91 G1 X{x:0.6f} A{a:0.{adecimals}f} Z{z:0.6f} F{feed:0.1f}")
+                        #track["b"] = track["b"] + b
+                        cmdlist.append(f"G93 G91 G1 X{x:0.6f} A{a:0.{adecimals}f} B{b:0.{adecimals}f} Z{z:0.6f} F{feed:0.1f}")
                     
                     if self.laser and chunk_distance and self.power_correct:
                         #figure out scaling of power here
@@ -1386,7 +1442,7 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
 
         #handle curvilinear, no good way to know that a file is loaded and we are going touse it.
         if len(self.curve["x"]) and not self.pump_main["type"]: #just indicates it is loaded and not vestigial
-            self.curve['active'] = True
+            #self.curve['active'] = True
             #rename start and stop
             if self.curve_start > self.curve_stop:
                 large,small = self.curve_start, self.curve_stop
@@ -1410,6 +1466,20 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
             self.curve["diffs"] = np.diff(self.curve["z"])
             self.curve["min"] = np.min(self.curve["z"])
             self.curve["max"] = np.max(self.curve["z"])
+            
+            #b-axis - experimental
+            if self.curve_b_follow:
+                x_arr = self.curve["x"]
+                z_arr = self.curve["z"]
+                n = len(x_arr)
+                slope = np.zeros(n)
+                slope = self.curve["spline"].derivative()(x_arr)
+                tangent_angles = np.degrees(np.arctan2(slope, 1.0))
+                self.curve["b_angles"] = tangent_angles
+                self.curve["b_diffs"] = np.diff(tangent_angles, prepend=tangent_angles[0])
+            else:
+                self.curve["b_angles"] = np.zeros_like(self.curve["diffs"])
+                self.curve["b_diffs"] = np.zeros_like(self.curve["diffs"])
 
             self._logger.debug(self.curve)
             #only if we have elliptical settings CHANGE ME LATER
@@ -1422,7 +1492,8 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
             if self.curve_start > self.curve_stop:
                 self.curve["dir"] = -1
                 self.curve["start_dir"] = -1
-                self.curve["diffs"] = np.flip(self.curve["diffs"]*-1) 
+                self.curve["diffs"] = np.flip(self.curve["diffs"]*-1)
+                self.curve["b_diffs"] = np.flip(self.curve["b_diffs"]*-1) 
             else:
                 self.curve["dir"] = 1
                 self.curve["start_dir"] = 1
@@ -1470,6 +1541,7 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
         self.start_coords["x"] = self.current_x
         self.start_coords["z"] = self.current_z
         self.start_coords["a"] = self.current_a
+        self.start_coords["b"] = self.current_b
         self.running = True
         self._logger.debug(f"Sum of Z movements: {np.sum(working_z)}")
         #self._logger.debug(working_angles)
@@ -1488,8 +1560,8 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
             self.rr = True
         gcode.append(f"G92 A{theA}")
         return_gcode.append(f"G92 A{theA}")
-        x,z,a = self.start_coords["x"], self.start_coords["z"], self.start_coords["a"]
-        self._logger.info(f"Start coords were: {x}, {z}, {a}")
+        x,z,a,b = self.start_coords["x"], self.start_coords["z"], self.start_coords["a"], self.start_coords["b"]
+        self._logger.info(f"Start coords were: {x}, {z}, {a}, {b}")
         if a != 0.0:
             a = a % 360
         self._logger.info(f"Modulated A is {a}")
@@ -1511,13 +1583,17 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
         z_gcode = f"G94 G90 G0 SC_Z"
         a_return = f"G94 G90 G0 A{a}"
         a_gcode = f"G0 A{a}"
+        b_return = f"G94 G90 G0 B{b}"
+        b_gcode = f"G0 B{b}"
 
         if self.reset_priority == "X" or self.reset_priority == "CURVE":
             gcode.append(retract)
+            gcode.append(b_return)
             gcode.append(x_return)
             gcode.append(z_return)
             gcode.append(a_return)
             return_gcode.append(retract)
+            return_gcode.append(b_gcode)
             return_gcode.append(x_gcode)
             return_gcode.append(z_return)
             return_gcode.append(a_gcode)
@@ -1610,12 +1686,15 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
 
         x_vals = self.curve["x"]
         z_vals = self.curve["z"]
+        b_vals = self.curve.get("b_angles", np.zeros_like(x_vals))
 
         fig.add_trace(go.Scatter(
             x=x_vals,
             y=z_vals,
             mode='lines',
             line_color=lc,
+            customdata=b_vals,
+            hovertemplate="X: %{x:.3f}<br>Z: %{y:.3f}<br>B: %{customdata:.3f}°<extra></extra>",
         ))
 
         # Default marker positions: 10% and 90% of the x range
@@ -1857,7 +1936,7 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
                 
             elif type == "pump":
                 #reset curvilinear here for safety
-                self.curve = {"active" : False, "diffs" : [], "min": 0.0, "max": 0.0, "length": 0.0, "spiral": 0.0, "x": [],"z": []}
+                self.curve = {"active" : False, "diffs" : [], "min": 0.0, "max": 0.0, "length": 0.0, "spiral": 0.0, "x": [],"z": [], "ellipse": False}
                 self.p_amp = float(data["p_amp"])
                 self.pump_main = rosette
                 self.pump_main["radii"] = np.array(self.pump_main["radii"]) * self.p_amp
@@ -1963,9 +2042,15 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
         if command == "curve":
             path = data["path"]
             self.curve_mm_rev = float(data["mm_rev"])
+
             
             if path != "None":
                 self.load_curve(path)
+                #initial calculation of slopes/b-angles
+                slope = self.curve["spline"].derivative()(self.curve["x"])
+                tangent_angles = np.degrees(np.arctan2(slope, 1.0))
+                self.curve["b_angles"] = tangent_angles
+
                 json_figure = self._plot_curve(lc="black")
                 returndata = dict(type="curve", graph=json_figure)
                 self._plugin_manager.send_plugin_message('roseengine', returndata)
@@ -2074,6 +2159,11 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
             self.curve_retract = float(data["curve_retract"])
             self.curve_retract_extra = float(data["curve_retract_extra"])
             self.curve_stepdown = float(data["curve_stepdown"])
+            self.curve_b_follow = bool(data["curve_b_follow"])
+            self.b_tool_radius = float(data["b_tool_radius"])
+            self.maxB = float(data["maxB"])
+            self.bmin = float(data["bmin"])
+            self.bmax = float(data["bmax"])
             self.full_calc = bool(data["full_calc"])
             self.c_ellipse = bool(data["c_ellipse"])
             self.r_ellipse = bool(data["r_ellipse"])
@@ -2174,7 +2264,7 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
             if data["type"] == "pump":
                 self.pump_main = {"type":None}
                 self.pump_work = []
-                self.curve = {"active" : False, "diffs" : [], "min": 0.0, "max": 0.0, "length": 0.0, "spiral": 0.0, "x": [],"z": []}
+                self.curve = {"active" : False, "diffs" : [], "min": 0.0, "max": 0.0, "length": 0.0, "spiral": 0.0, "x": [],"z": [], "ellipse": False}
 
             return
 
