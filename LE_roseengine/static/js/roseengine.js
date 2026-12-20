@@ -69,7 +69,11 @@ $(function() {
         self.full_helical_calc = ko.observable(false);
         self.curve_elliptical = ko.observable(false);
         self.r_ellipse = ko.observable(false);
-
+        self.curve_b_follow = ko.observable(false);
+        self.maxB = ko.observable(180.0);
+        self.bmin = ko.observable(-90.0);
+        self.bmax = ko.observable(90.0);
+        self.b_tool_radius = ko.observable(0.0);
         self.curve_retract = ko.observable(0.0);
         self.curve_retract_extra = ko.observable(0.0);
         self.r_radius = 0;
@@ -923,7 +927,12 @@ $(function() {
                 full_calc: self.full_helical_calc(),
                 curve_retract: self.curve_retract(),
                 curve_retract_extra: self.curve_retract_extra(),
-                curve_stepdown: self.curve_stepdown(),   
+                curve_stepdown: self.curve_stepdown(),
+                curve_b_follow: self.curve_b_follow(),
+                b_tool_radius: self.b_tool_radius(),
+                maxB: self.maxB(),
+                bmin: self.bmin(),
+                bmax: self.bmax(),   
                 mm_rev: self.mm_rev(),
                 c_ellipse: self.curve_elliptical(),
                 r_ellipse: self.r_ellipse(),                   

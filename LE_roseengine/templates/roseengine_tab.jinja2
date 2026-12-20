@@ -153,6 +153,28 @@
                                 <input id="recip" type="checkbox" checked data-bind="checked: recip">
                                 <label title="Reciprocate along profile, otherwise stop at the end of profile." for="recip">Reciprocate</label>
                             </div>
+                            <div class="re-checkbox" data-bind="visible: exp">
+                                <input id="curve_b" type="checkbox" data-bind="checked: curve_b_follow">
+                                <label title="Modify B-angle to follow profile" for="curve_b_follow">Adjust B-angle</label> 
+                            </div>
+                            <div class="re-checkbox" data-bind="visible: curve_b_follow()">
+                                <label title="The distance from the tip of the tool to the center of rotatoin" for="b_tool_radius">Tool-to-rotation</label>
+                                <input type="number" id="b_tool_radius" step="any" min="5" max="500" data-bind="numeric, value: b_tool_radius">  
+                            </div>
+                            <div class="re-checkbox" data-bind="visible: curve_b_follow()">
+                                <label title="Absolute value of maximum B axis movement relative to the starting position" for="maxB">Maximum B movement</label>
+                                <input type="number" id="maxB" step="any" min="0" max="180" data-bind="numeric, value: maxB">
+                                
+                            </div>
+                            <div class="re-checkbox" data-bind="visible: curve_b_follow()">
+                                <label title="Minimum limit for B in workspace coordinates" for="bmin">Minimum B limit</label>
+                                <input type="number" id="bmin" step="any" min="-180" max="180" data-bind="numeric, value: bmin">
+                            </div>
+                            <div class="re-checkbox" data-bind="visible: curve_b_follow()">
+                                <label title="Maximum limit for B in workspace coordinates" for="bmax">Maximum B limit</label>
+                                <input type="number" id="bmax" step="any" min="-180" max="180" data-bind="numeric, value: bmax">
+                                
+                            </div>
                         </div>
 
                         <!-- Right col: feed, stepdown, retract -->
