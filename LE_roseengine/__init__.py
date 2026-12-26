@@ -841,8 +841,6 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
                 cmdlist.append(f"{lc} S{self.laser_base}")
                 if self.laser_delay:
                     cmdlist.append(f"G4 P{self.laser_delay/1000}")
-                if self.laser_delay:
-                    cmdlist.append(f"G4 P{self.laser_delay/1000}")
                 self.laser = True
             #cmdlist.append("M3 S1000")
             #used for laser radius tracking
@@ -902,7 +900,8 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
                         if sf > self.max_correct:
                             sf = self.max_correct
                         scaled = int(self.laser_base * sf)
-                        cmdlist[0] = cmdlist[0] + f" S{scaled}"
+                        if cmdlist[0].startswith("G93"):
+                            cmdlist[0] = cmdlist[0] + f" S{scaled}"
 
                     #All modifications should be PRE injection
                     if self.inject:
@@ -1316,8 +1315,11 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
                         track["x"] = track["x"] + x
                         track["a"] = track["a"] + a
                         #track["b"] = track["b"] + b
-                        cmdlist.append(f"G93 G91 G1 X{x:0.6f} A{a:0.{adecimals}f} B{b:0.{adecimals}f} Z{z:0.6f} F{feed:0.1f}")
-                    
+                        if self.curve_b_follow:
+                            cmdlist.append(f"G93 G91 G1 X{x:0.6f} A{a:0.{adecimals}f} B{b:0.{adecimals}f} Z{z:0.6f} F{feed:0.1f}")
+                        else:
+                            cmdlist.append(f"G93 G91 G1 X{x:0.6f} A{a:0.{adecimals}f} Z{z:0.6f} F{feed:0.1f}")
+
                     if self.laser and chunk_distance and self.power_correct:
                         #figure out scaling of power here
                         calc_time = len(achunk) / (feed) #time in minutes to complete chunk
@@ -1329,7 +1331,8 @@ class RoseenginePlugin(octoprint.plugin.SettingsPlugin,
                             sf = self.max_correct
                         scaled = int(self.laser_base * sf)
                         self._logger.debug(f"calc time: {calc_time}, nf: {nf}, sf: {sf}, scaled: {scaled}")
-                        cmdlist[0] = cmdlist[0] + f" S{scaled}"
+                        if cmdlist[0].startswith("G93"):
+                            cmdlist[0] = cmdlist[0] + f" S{scaled}"
                     
                     #All modifications should be PRE injection
                     if self.inject:

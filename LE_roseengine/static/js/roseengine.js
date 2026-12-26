@@ -883,6 +883,16 @@ $(function() {
                     console.log("Clear transmitted");
                     var toclear = '#' + type + 'area';
                     $(toclear).empty();
+
+                    if (type === "pump") {
+                        self.curvilinear(false);
+                        self.curve_profile = "None";
+                        $("#curve_select").val("None");
+                        var sliderContainer = document.getElementById('curve-slider-container');
+                        if (sliderContainer) {
+                            sliderContainer.remove();
+                        }
+                    }
                 })
                 .fail(function() {
                     console.error("clear failed");
